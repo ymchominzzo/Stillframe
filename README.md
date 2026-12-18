@@ -19,11 +19,11 @@ python3 test_stillframe.py   # 테스트 (외부 의존성 없음)
 ```
 
 ```python
-from engine import check, evaluate
+from engine import canonical_palette, check, evaluate
 
 check(dsl)     # 문법/의미 검사만. {ok, errors: [{line, text, reason}], unsupported}
-evaluate(dsl)  # 선언 판정. {passed, lint: [{rule, ok, severity, detail}],
-               #            unsupported, summary}
+evaluate(dsl)  # 선언 판정. verdict/1 공통 필드 + {palette, unsupported, summary}
+canonical_palette(dsl)  # [{name, hex?, share, colorspace}]
 ```
 
 `passed`는 error 심각도 lint 실패가 없을 때만 참이다. warning은 막지 않는다. 판정 못 한 줄은 `unsupported`에 수집되고, 있으면 통과하지 못한다.
@@ -44,7 +44,7 @@ object rug at(0.5, 0.15, 2.0) size=0.3 depth=back
 light key_light at(0.2, 0.8) role=key
 light fill_light at(0.8, 0.6) role=fill
 light rim_light at(0.5, 0.95) role=rim
-palette warm_gray=0.6 cream=0.3 amber=0.1
+palette warm_gray=#8A7F72:0.6 cream=#F2EAD8:0.3 amber=#D9903A:0.1
 intent exaggeration=none
 ```
 
@@ -52,7 +52,7 @@ intent exaggeration=none
 - `field <name>: "<text>" [count=N] [kind=living|object] [motion=static|dynamic]` — 5필드 `subject, action, setting, style, lighting` 순서대로.
 - `object <name> at(x,y,z) [size=F] [depth=front|mid|back]` — x·y는 정규화 프레임 좌표(0..1, y 위쪽), z는 선언된 깊이 거리(클수록 멀다). `size`는 프레임 너비 대비 바운딩 박스 너비 비율이며, 박스는 픽셀 기준 정사각형으로 가정한다(높이 비율 = `size × width/height`). 점유율은 그 박스 면적의 프레임 대비 비율이다.
 - `light <name> at(x,y) role=key|fill|rim` — 광원은 프레임 밖에 있을 수 있다.
-- `palette <color>=<비중> ...` — 비중 합은 1이어야 한다.
+- `palette <color>=<비중> ...` 또는 `palette <color>=#RRGGBB:<비중> ...` — 비중 합은 1이어야 한다. 이름만 있는 선언(구형식)은 hex 없이 보존되지만 `palette_hex` warning이 뜬다(framecheck로 넘길 때 hex 필수). 색공간은 예약 토큰 `colorspace=<이름>`으로 선언하며 기본 `srgb`, 모르면 `colorspace=unknown`으로 명시한다(추측 금지).
 - `intent exaggeration=declared|none [means=lens|form]` — 의도된 불일치(과장)의 선언. `declared`면 수단(`lens`/`form`)까지 선언해야 한다.
 
 전체 예시: [`examples/example.sf`](examples/example.sf)
@@ -74,6 +74,7 @@ intent exaggeration=none
 | `lights_present` / `light_key` / `light_role` | warning / error / error | 광원 부재, key 광원 누락, 역할 미선언 |
 | `light_role_duplicate` / `light_role_missing` | error(key 중복)·warning | 역할 중복·fill/rim 누락 |
 | `palette_present` / `palette_sum` | warning / error | 팔레트 부재, 비중 합 = 1 (±0.001) |
+| `palette_hex` / `palette_colorspace` | warning | 이름만 선언돼 hex 없음(framecheck 인계 시 hex 필수), 색공간이 `srgb`가 아님(변환 안 함) |
 | `intent_declared` | warning(부재) / error(모순) | 의도 미선언, `declared`인데 수단 없음, `none`인데 수단 있음 |
 | `intent_consistency` | warning | `exaggeration=none`인데 한 오브제가 프레임의 65% 이상 점유 |
 
@@ -89,9 +90,34 @@ intent exaggeration=none
 
 ## 테스트 실측
 
-2026-12-18 로컬 실행: `python3 test_stillframe.py` → **20/20 passed, ALL PASS**.
+2026-12-18 로컬 실행: `python3 test_stillframe.py` → **25/25 passed, ALL PASS**.
 
-포함 케이스: 통과 명세(error·warning 0), 필드 누락 실패, 필드 순서 실패, 프레임 밖 오브제 실패, 팔레트 합 오류 실패, key 광원 누락·역할 미선언 실패, count 표기 불일치 2종 실패, depth 라벨/z 모순 실패, 수단 없는 과장 선언 실패·수단 있는 선언 통과, unsupported 줄 수집·실패, `check()` 줄번호 오류 2종과 판정 범위 분리.
+포함 케이스: 통과 명세(error·warning 0), 필드 누락 실패, 필드 순서 실패, 프레임 밖 오브제 실패, 팔레트 합 오류 실패, key 광원 누락·역할 미선언 실패, count 표기 불일치 2종 실패, depth 라벨/z 모순 실패, 수단 없는 과장 선언 실패·수단 있는 선언 통과, unsupported 줄 수집·실패, `check()` 줄번호 오류 2종과 판정 범위 분리, verdict/1 shape, canonical 팔레트 export, 이름만 있는 팔레트 하위호환+`palette_hex` warning, 잘못된 hex 문법 오류, `colorspace=unknown` 보존.
+
+## 공통 스키마 (verdict/1)
+
+stillframe·canvaslint·framecheck·choreo가 같은 판정 스키마를 쓴다. `evaluate()` 결과:
+
+```json
+{"schema": "verdict/1", "tool": "stillframe", "passed": true,
+ "lint": [{"rule": "palette_sum", "ok": true, "severity": "error", "detail": "..."}],
+ "errors": [], "warnings": [],
+ "palette": [{"name": "warm_gray", "hex": "#8A7F72", "share": 0.6, "colorspace": "srgb"}],
+ "unsupported": [], "summary": {}}
+```
+
+- `lint[]` 항목: `{rule, ok, severity, detail, line?}`. `severity`는 SARIF 2.1.0 `level` 어휘(`error|warning|note|none`)만 쓰며 `warn`은 출력하지 않는다. `errors`/`warnings`는 실패한 lint 항목 목록이다.
+- 도구별 추가 필드(`palette`, `unsupported`, `summary` 등)는 허용된다. 객체 형태는 MCP `outputSchema`/`structuredContent`에 그대로 실을 수 있는 JSON 객체다.
+- 팔레트 canonical: `[{name?, hex: "#RRGGBB", share, colorspace}]`. hex는 CSS Color 4 hex(sRGB). 이름만 있는 선언은 hex 없이 보존하되 framecheck 인계 시 hex가 필수임을 `palette_hex` warning으로 알린다. `colorspace`는 이름 문자열 선언이며 기본 `srgb`, 모르면 `unknown`을 명시하고 추측하지 않는다.
+
+근거 출처:
+
+- severity 어휘: SARIF 2.1.0 `level` (`error|warning|note|none`) — https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html
+- 판정 객체 형태: MCP `outputSchema`(JSON Schema 2020-12) + `structuredContent` 객체 — https://modelcontextprotocol.io/specification/2025-06-18/server/tools , https://json-schema.org/draft/2020-12/schema
+- 팔레트 hex: CSS Color 4 hex 표기(sRGB) — https://www.w3.org/TR/css-color-4/#hex-notation
+- 색공간은 이름 문자열로 선언하고 추측 금지, 모르면 `unknown` 명시 (ASWF Color Interop ID, ACES AMF 사이드카) — https://www.openworkflowgraph.org/color
+- OCIO config 버전 고정, 전 도구 동일 config가 단일 진실원 — https://divfx.tashitrieu.com/wiki/color-management/
+- 개발자 실무: ESLint JSON(ruleId/severity/line/message) + SARIF formatter 병행, CI 게이트는 exit code — https://www.rushis.com/sarif-the-universal-translator-for-code-scanners/
 
 ## License
 

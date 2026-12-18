@@ -23,8 +23,18 @@ DSL, one statement per line. Blank lines and ``#`` comments are ignored.
     object backdrop at(0.5, 0.5, 3.0) size=1.0 depth=back
     light key_light at(0.2, 0.8) role=key
     light fill_light at(0.8, 0.6) role=fill
-    palette warm_gray=0.6 cream=0.3 amber=0.1
+    palette warm_gray=#8A7F72:0.6 cream=#F2EAD8:0.3 amber=#D9903A:0.1
     intent exaggeration=none
+
+Palette entries are ``name=share`` (name only, legacy) or
+``name=#RRGGBB:share`` (CSS Color 4 hex, sRGB). The canonical export
+(:func:`canonical_palette`) is ``[{name, hex?, share, colorspace}]``
+with ``colorspace`` defaulting to ``"srgb"``; a non-sRGB space is
+declared explicitly as a reserved token, e.g.
+``palette colorspace=unknown warm_gray=0.6 cream=0.4`` — colour space
+is declared by name, never guessed (unknown stays "unknown").
+Name-only entries keep no ``hex`` and draw a ``palette_hex`` warning,
+because hex is required to hand the palette to framecheck.
 
 Coordinates: object/light ``at(x, y[, z])`` uses normalised frame
 coordinates, x right, y up, frame spanning 0..1 on both axes. ``z`` is a
@@ -91,6 +101,8 @@ class Spec:
         self.objects = []            # dicts in declaration order
         self.lights = []
         self.palette = None          # dict(color -> weight) + line
+        self.palette_hex = {}        # dict(color -> "#RRGGBB") subset
+        self.palette_colorspace = "srgb"
         self.palette_line = None
         self.intent = None           # dict(exaggeration, means, line)
         self.errors = []             # {line, text, reason}
@@ -284,8 +296,30 @@ def parse(dsl):
         if m:
             kv = _parse_kv(m.group(1), spec, lineno, line,
                            set(re.findall(r"(%s)=" % _NAME, m.group(1))))
-            palette = {}
-            for color, raw_weight in kv.items():
+            palette, palette_hex = {}, {}
+            colorspace = "srgb"
+            for color, raw in kv.items():
+                if color == "colorspace":
+                    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", raw):
+                        spec.errors.append(dict(
+                            line=lineno, text=line,
+                            reason="colorspace must be a name string "
+                                   "(e.g. srgb, unknown), got %r" % raw))
+                    else:
+                        colorspace = raw.lower()
+                    continue
+                raw_weight = raw
+                if raw.startswith("#"):
+                    hexpart, sep, raw_weight = raw.partition(":")
+                    if not sep or not re.fullmatch(
+                            r"#[0-9A-Fa-f]{6}", hexpart):
+                        spec.errors.append(dict(
+                            line=lineno, text=line,
+                            reason="palette %s must be name=share or "
+                                   "name=#RRGGBB:share, got %r"
+                                   % (color, raw)))
+                        continue
+                    palette_hex[color] = hexpart.upper()
                 weight = _as_float(spec, lineno, line, color, raw_weight)
                 if weight is None:
                     continue
@@ -300,6 +334,8 @@ def parse(dsl):
                     line=lineno, text=line, reason="duplicate palette"))
             else:
                 spec.palette = palette
+                spec.palette_hex = palette_hex
+                spec.palette_colorspace = colorspace
                 spec.palette_line = lineno
             continue
 
@@ -329,6 +365,29 @@ def parse(dsl):
             line=lineno, text=line, reason="unrecognized statement"))
 
     return spec
+
+
+def canonical_palette(dsl_or_spec):
+    """Canonical palette export: ``[{name, hex?, share, colorspace}]``.
+
+    Accepts a DSL string or a parsed Spec. ``hex`` is "#RRGGBB"
+    (CSS Color 4 hex, sRGB) and is omitted for name-only declarations;
+    hex is required to hand the palette to framecheck. ``colorspace``
+    is a declared name string, default "srgb", never guessed — an
+    undeclared/unknown space stays "unknown" when so declared.
+    Returns [] when no palette is declared."""
+    spec = dsl_or_spec if isinstance(dsl_or_spec, Spec) else parse(dsl_or_spec)
+    if not spec.palette:
+        return []
+    out = []
+    for name, share in spec.palette.items():
+        entry = dict(name=name)
+        if name in spec.palette_hex:
+            entry["hex"] = spec.palette_hex[name]
+        entry["share"] = share
+        entry["colorspace"] = spec.palette_colorspace
+        out.append(entry)
+    return out
 
 
 def check(dsl):
@@ -397,8 +456,12 @@ def _box(obj, frame):
 def evaluate(dsl):
     """Parse + declaration judgement (canvaslint rules).
 
-    Returns {passed, lint: [{rule, ok, severity, detail}],
-             unsupported: [...], summary: {...}}.
+    Returns the common verdict/1 shape {schema: "verdict/1",
+    tool: "stillframe", passed, lint: [{rule, ok, severity, detail}],
+    errors: [failed error lint], warnings: [failed warning lint]}
+    plus tool-specific fields {palette (canonical), unsupported,
+    summary}. Severity values follow SARIF 2.1.0 level
+    (error|warning|note|none); "warn" is never emitted.
     ``passed`` is True iff no error-severity lint failed; warnings do
     not block. This judges the declaration only — a passing spec is
     complete and self-consistent, not a promise about generated pixels.
@@ -600,6 +663,22 @@ def evaluate(dsl):
             "palette weights sum to %.4f (must be 1.0 ± %g): %s"
             % (palette_sum, PALETTE_TOLERANCE,
                ", ".join("%s=%g" % kv for kv in spec.palette.items())))
+        missing_hex = [c for c in spec.palette
+                       if c not in spec.palette_hex]
+        if missing_hex:
+            add("palette_hex", False, "warning",
+                "palette entr%s %s declared by name only (no hex); "
+                "hex=#RRGGBB is required to hand the palette to "
+                "framecheck" % ("y" if len(missing_hex) == 1 else "ies",
+                                ", ".join(missing_hex)))
+        else:
+            add("palette_hex", True, "warning",
+                "all palette entries carry hex")
+        if spec.palette_colorspace != "srgb":
+            add("palette_colorspace", False, "warning",
+                "palette colorspace declared as %r, not srgb; hex "
+                "values are not converted and framecheck measures "
+                "sRGB pixels" % spec.palette_colorspace)
 
     # --- intent: declared exaggeration vs undeclared mismatch ----------------
     if spec.intent is None:
@@ -645,7 +724,13 @@ def evaluate(dsl):
         ceiling="declaration completeness/consistency only; generation "
                 "model compliance is not judged",
     )
-    return dict(passed=passed, lint=lint,
+    return dict(schema="verdict/1", tool="stillframe",
+                passed=passed, lint=lint,
+                errors=[i for i in lint
+                        if not i["ok"] and i["severity"] == "error"],
+                warnings=[i for i in lint
+                          if not i["ok"] and i["severity"] == "warning"],
+                palette=canonical_palette(spec),
                 unsupported=list(spec.unsupported), summary=summary)
 
 
@@ -654,4 +739,5 @@ lint_dsl = evaluate
 eval_dsl = evaluate
 
 __all__ = ["parse", "check", "evaluate", "lint_dsl", "eval_dsl",
+           "canonical_palette",
            "FIELDS", "KINDS", "MOTIONS", "DEPTHS", "ROLES"]

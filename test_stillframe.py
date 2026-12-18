@@ -4,7 +4,7 @@ Each case asserts on the declaration judgement only. A passing spec is
 complete/self-consistent; nothing here claims a generation model obeys it.
 """
 
-from engine import check, evaluate
+from engine import canonical_palette, check, evaluate
 
 PASSING = """\
 frame(width=1024, height=1024)
@@ -18,7 +18,7 @@ object rug at(0.5, 0.15, 2.0) size=0.3 depth=back
 light key_light at(0.2, 0.8) role=key
 light fill_light at(0.8, 0.6) role=fill
 light rim_light at(0.5, 0.95) role=rim
-palette warm_gray=0.6 cream=0.3 amber=0.1
+palette warm_gray=#8A7F72:0.6 cream=#F2EAD8:0.3 amber=#D9903A:0.1
 intent exaggeration=none
 """
 
@@ -70,7 +70,7 @@ case("object outside frame fails",
      not r["passed"] and "object_in_frame" in failed_rules(r))
 
 # 5. Palette weights not summing to 1 fail.
-r = evaluate(PASSING.replace("palette warm_gray=0.6 cream=0.3 amber=0.1",
+r = evaluate(PASSING.replace("palette warm_gray=#8A7F72:0.6 cream=#F2EAD8:0.3 amber=#D9903A:0.1",
                               "palette warm_gray=0.6 cream=0.3"))
 case("palette sum error fails",
      not r["passed"] and "palette_sum" in failed_rules(r)
@@ -131,8 +131,37 @@ case("check reports unsupported line with line number",
          and e["line"] == len(bad.splitlines()) for e in c["errors"]),
      str(c))
 # check() is syntax/semantics only: a palette-sum error is lint, not check.
-c = check(PASSING.replace("amber=0.1", "amber=0.2"))
+c = check(PASSING.replace("amber=#D9903A:0.1", "amber=#D9903A:0.2"))
 case("check does not judge palette sum", c["ok"], str(c))
+
+# 12. verdict/1 shape + canonical palette (hex, colorspace default srgb).
+r = evaluate(PASSING)
+case("verdict/1 shape", r["schema"] == "verdict/1"
+     and r["tool"] == "stillframe" and r["errors"] == []
+     and r["warnings"] == []
+     and all(i["severity"] in ("error", "warning", "note", "none")
+             for i in r["lint"]))
+case("canonical palette export",
+     r["palette"] == canonical_palette(PASSING)
+     and r["palette"][0] == {"name": "warm_gray", "hex": "#8A7F72",
+                             "share": 0.6, "colorspace": "srgb"},
+     str(r["palette"]))
+# Legacy name-only palette still parses/passes, hex omitted, warning raised.
+legacy = PASSING.replace(
+    "palette warm_gray=#8A7F72:0.6 cream=#F2EAD8:0.3 amber=#D9903A:0.1",
+    "palette warm_gray=0.6 cream=0.3 amber=0.1")
+r = evaluate(legacy)
+case("name-only palette backward compatible + palette_hex warning",
+     r["passed"] and all("hex" not in e for e in r["palette"])
+     and [w["rule"] for w in r["warnings"]] == ["palette_hex"]
+     and "framecheck" in r["warnings"][0]["detail"], str(r["lint"]))
+case("invalid hex is a syntax error",
+     not check("palette warm=#xyz:0.5 cream=0.5\n")["ok"]
+     and not check("palette warm=#8A7F72 cream=0.5\n")["ok"])
+case("colorspace declared by name, unknown preserved",
+     canonical_palette("palette colorspace=unknown warm=1.0\n")
+     == [{"name": "warm", "share": 1.0, "colorspace": "unknown"}])
+
 
 passed = sum(1 for _, ok, _ in results if ok)
 print("\n%d/%d passed" % (passed, len(results)))

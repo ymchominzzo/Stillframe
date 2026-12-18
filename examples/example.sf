@@ -12,5 +12,5 @@ object rug at(0.5, 0.15, 2.0) size=0.3 depth=back
 light key_light at(0.2, 0.8) role=key
 light fill_light at(0.8, 0.6) role=fill
 light rim_light at(0.5, 0.95) role=rim
-palette warm_gray=0.6 cream=0.3 amber=0.1
+palette warm_gray=#8A7F72:0.6 cream=#F2EAD8:0.3 amber=#D9903A:0.1
 intent exaggeration=none
